@@ -1,0 +1,410 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>8-bit CPU 模擬器</title>
+<style>
+:root{--bg:#0d1117;--card:#161b22;--line:#30363d;--txt:#e6edf3;--mut:#9aa7b4;--acc:#3fb950;--acc2:#58a6ff;--warn:#d29922;--bad:#f85149}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--txt);font-family:system-ui,-apple-system,"Noto Sans TC",sans-serif;line-height:1.55}
+header{padding:20px 16px 6px;max-width:1100px;margin:auto}h1{margin:0;font-size:1.7rem}h2{font-size:1.15rem;margin:0 0 10px}h3{font-size:1rem;margin:14px 0 6px}
+.sub{color:var(--mut)}main{max-width:1100px;margin:auto;padding:12px 16px 30px;display:grid;gap:14px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px}
+.grid{display:grid;gap:14px}@media(min-width:860px){.grid{grid-template-columns:1fr 1fr}.wide{grid-column:1/-1}}
+textarea{width:100%;min-height:300px;background:#010409;color:#a5d6a7;border:1px solid var(--line);border-radius:10px;padding:12px;font:14px/1.5 ui-monospace,Menlo,Consolas,monospace;tab-size:2}
+button,select,input[type=range]{font:inherit}button{background:#21262d;color:var(--txt);border:1px solid var(--line);border-radius:9px;padding:8px 13px;cursor:pointer;min-height:40px}
+button:hover{border-color:var(--acc2)}button.primary{background:var(--acc);color:#04150a;font-weight:700;border-color:var(--acc)}
+button:disabled{opacity:.45;cursor:not-allowed}.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}
+.regs{display:grid;grid-template-columns:repeat(auto-fit,minmax(86px,1fr));gap:8px}
+.reg{background:#0d1117;border:1px solid var(--line);border-radius:10px;padding:9px;text-align:center}.reg b{display:block;font-size:1.25rem;font-family:ui-monospace,monospace}.reg span{color:var(--mut);font-size:.82rem}
+.flag.on{background:var(--warn);color:#1a1200}.flag.on b{color:#1a1200}
+.mem{display:grid;grid-template-columns:repeat(16,1fr);gap:3px;font:11px ui-monospace,monospace}
+.mem div{background:#0d1117;border:1px solid #21262d;border-radius:4px;padding:4px 0;text-align:center;color:var(--mut)}
+.mem div.pc{background:var(--acc);color:#04150a;font-weight:800}.mem div.sp{outline:2px solid var(--warn);color:var(--warn)}
+.mem div.nz{color:var(--txt)}
+pre{background:#010409;border:1px solid var(--line);border-radius:10px;padding:12px;overflow:auto;min-height:64px;white-space:pre-wrap;word-break:break-word;font:13px/1.55 ui-monospace,monospace}
+#output{color:#a5d6a7;font-size:15px}.err{color:var(--bad)}.okmsg{color:var(--acc)}
+table{width:100%;border-collapse:collapse;font-size:.9rem}th,td{border-bottom:1px solid var(--line);padding:6px 8px;text-align:left;vertical-align:top}th{color:var(--mut)}
+code{font-family:ui-monospace,monospace;background:#21262d;padding:1px 5px;border-radius:5px}
+.scroll{overflow:auto;max-height:420px}footer{max-width:1100px;margin:auto;padding:0 16px 34px;color:var(--mut);font-size:.86rem}
+.legend{font-size:.85rem;color:var(--mut)}.sw{display:inline-block;width:12px;height:12px;border-radius:3px;vertical-align:-1px;margin:0 3px 0 10px}
+</style>
+</head>
+<body>
+<header>
+<h1>🖥️ 8-bit CPU 模擬器</h1>
+<p class="sub">自創 8 位元 CPU「Kava-8」：寫組合語言、組譯、單步執行，看暫存器、旗標與 256 bytes 記憶體如何變化。</p>
+</header>
+<main>
+<section class="card">
+<h2>📝 程式編輯器</h2>
+<div class="row" id="examples" aria-label="範例程式"></div>
+<textarea id="src" spellcheck="false" aria-label="組合語言原始碼"></textarea>
+<div class="row">
+<button class="primary" id="btnAsm">🔧 組譯並載入</button>
+<button id="btnStep">⏭️ 單步</button>
+<button id="btnRun">▶️ 執行</button>
+<button id="btnReset">↺ 重置 CPU</button>
+<label>速度 <input type="range" id="speed" min="1" max="60" value="8"> <span id="speedVal">8</span> 步/秒</label>
+</div>
+<div id="status" role="status"></div>
+<pre id="listing" aria-label="組譯結果"></pre>
+</section>
+
+<div class="grid">
+<section class="card">
+<h2>🎛️ 暫存器與旗標</h2>
+<div class="regs" id="regs"></div>
+<p class="legend">A/B/X 為通用暫存器，PC 程式計數器，SP 堆疊指標（由 0xFF 向下生長）。旗標 Z=結果為零、N=結果 bit7 為 1、C=進位／無借位（見下方說明）。</p>
+<h3>📤 輸出主控台</h3>
+<pre id="output">(尚無輸出)</pre>
+</section>
+<section class="card">
+<h2>🧠 記憶體（256 bytes）</h2>
+<div class="mem" id="mem"></div>
+<p class="legend"><span class="sw" style="background:var(--acc)"></span>PC 指向的指令<span class="sw" style="outline:2px solid var(--warn)"></span>SP 位置。指令與資料共用同一記憶體（von Neumann 架構），每條指令固定 2 bytes：opcode + operand。</p>
+</section>
+</div>
+
+<section class="card">
+<h2>📚 指令集（ISA）</h2>
+<p>語法：<code>標籤:</code> 定義標籤；<code>;</code> 之後為註解；<code>#42</code>／<code>#0x2A</code>／<code>#$2A</code> 為立即值；位址可寫數字或標籤；<code>DB 65</code> 在目前位置放一個資料 byte；<code>ORG 0x80</code> 設定組譯位址。所有運算皆以 8 位元（mod 256）進行。</p>
+<div class="scroll"><table><thead><tr><th>指令</th><th>Opcode</th><th>說明</th></tr></thead><tbody id="isa"></tbody></table></div>
+<h3>旗標規則</h3>
+<ul>
+<li><code>ADD</code>：C=1 表示有進位溢出；<code>SUB</code>／<code>CMP</code>：C=1 表示無借位（被減數 ≥ 減數），C=0 表示借位。</li>
+<li><code>SHL</code>／<code>SHR</code>：C 為被移出的位元；邏輯運算（AND/OR/XOR）清除 C。</li>
+<li><code>INC</code>／<code>DEC</code> 與載入指令更新 Z、N，但不改變 C；跳躍與堆疊指令不影響旗標。</li>
+</ul>
+<h3>⚠️ 簡化與限制（誠實說明）</h3>
+<ul>
+<li>這是教學用自創 ISA，不是任何真實 CPU（非 6502/Z80/x86），指令固定 2 bytes、無管線（pipeline）、無中斷、無 I/O 連接埠。</li>
+<li>定址模式僅有立即值、直接位址與 <code>[X]</code> 間接定址；無相對跳躍、無 16 位元運算、乘除法須用迴圈自行實作。</li>
+<li>堆疊與程式共用 256 bytes，CALL 的返回位址只佔 1 byte；程式寫壞可能覆寫自己——這正是 von Neumann 架構的真實特性。</li>
+</ul>
+</section>
+</main>
+<footer>免責聲明：本網站為非營利教育用途的教學模擬，指令集為自創簡化設計，不代表任何真實處理器規格；模擬結果僅供學習參考。</footer>
+
+<script>
+"use strict";
+/* ===== Kava-8 ISA 定義：[組譯鍵, 顯示語法, 說明]，opcode 依序編號 ===== */
+const ISA_DEF=[
+["NOP","NOP","不做任何事"],
+["LDA#","LDA #n","A ← 立即值 n"],
+["LDA","LDA addr","A ← 記憶體[addr]"],
+["LDA[X]","LDA [X]","A ← 記憶體[X]（間接定址）"],
+["STA","STA addr","記憶體[addr] ← A"],
+["STA[X]","STA [X]","記憶體[X] ← A"],
+["LDB#","LDB #n","B ← 立即值 n"],
+["LDB","LDB addr","B ← 記憶體[addr]"],
+["STB","STB addr","記憶體[addr] ← B"],
+["LDX#","LDX #n","X ← 立即值 n（可用 #標籤 取位址）"],
+["LDX","LDX addr","X ← 記憶體[addr]"],
+["STX","STX addr","記憶體[addr] ← X"],
+["ADD#","ADD #n","A ← A + n"],
+["ADD","ADD addr","A ← A + 記憶體[addr]"],
+["ADDB","ADD B","A ← A + B"],
+["SUB#","SUB #n","A ← A − n"],
+["SUB","SUB addr","A ← A − 記憶體[addr]"],
+["SUBB","SUB B","A ← A − B"],
+["CMP#","CMP #n","比較 A 與 n（只設旗標）"],
+["CMPB#","CMPB #n","比較 B 與 n（只設旗標）"],
+["CMPX#","CMPX #n","比較 X 與 n（只設旗標）"],
+["AND#","AND #n","A ← A AND n"],
+["OR#","OR #n","A ← A OR n"],
+["XOR#","XOR #n","A ← A XOR n"],
+["SHL","SHL","A 左移 1 位，C ← 移出的 bit7"],
+["SHR","SHR","A 右移 1 位，C ← 移出的 bit0"],
+["INCA","INCA","A ← A + 1"],
+["INCB","INCB","B ← B + 1"],
+["INCX","INCX","X ← X + 1"],
+["DECA","DECA","A ← A − 1"],
+["DECB","DECB","B ← B − 1"],
+["DECX","DECX","X ← X − 1"],
+["TAB","TAB","B ← A"],
+["TBA","TBA","A ← B"],
+["TAX","TAX","X ← A"],
+["TXA","TXA","A ← X"],
+["JMP","JMP addr","無條件跳躍"],
+["JZ","JZ addr","Z=1 時跳躍"],
+["JNZ","JNZ addr","Z=0 時跳躍"],
+["JC","JC addr","C=1 時跳躍"],
+["JNC","JNC addr","C=0 時跳躍"],
+["JN","JN addr","N=1 時跳躍"],
+["CALL","CALL addr","呼叫副程式（返回位址壓入堆疊）"],
+["RET","RET","自副程式返回"],
+["PUSHA","PUSHA","A 壓入堆疊"],
+["PUSHB","PUSHB","B 壓入堆疊"],
+["PUSHX","PUSHX","X 壓入堆疊"],
+["POPA","POPA","自堆疊彈出至 A"],
+["POPB","POPB","自堆疊彈出至 B"],
+["POPX","POPX","自堆疊彈出至 X"],
+["OUT","OUT","輸出 A 的十進位數值"],
+["OUTC","OUTC","輸出 A 對應的 ASCII 字元"],
+["HLT","HLT","停止執行"]
+];
+const OPCODES={},OPNAME={};
+ISA_DEF.forEach((d,i)=>{OPCODES[d[0]]=i;OPNAME[i]=d[0];});
+const NO_OPERAND=new Set(["NOP","LDA[X]","STA[X]","ADDB","SUBB","SHL","SHR","INCA","INCB","INCX","DECA","DECB","DECX","TAB","TBA","TAX","TXA","RET","PUSHA","PUSHB","PUSHX","POPA","POPB","POPX","OUT","OUTC","HLT"]);
+const IMM_ONLY=new Set(["LDA#","LDB#","LDX#","ADD#","SUB#","CMP#","CMPB#","CMPX#","AND#","OR#","XOR#"]);
+
+function parseNumber(s){
+  if(s==null)return null;s=String(s).trim();
+  let m;
+  if(m=/^0[xX]([0-9a-fA-F]+)$/.exec(s))return parseInt(m[1],16);
+  if(m=/^\$([0-9a-fA-F]+)$/.exec(s))return parseInt(m[1],16);
+  if(m=/^0[bB]([01]+)$/.exec(s))return parseInt(m[1],2);
+  if(m=/^-?\d+$/.exec(s))return parseInt(s,10);
+  if(m=/^'(.)'$/.exec(s))return m[1].charCodeAt(0);
+  return null;
+}
+
+/* ===== 組譯器：兩階段（先收集標籤，再編碼） ===== */
+function assemble(source){
+  const errors=[],labels={},items=[];let addr=0;
+  const lines=String(source).split(/\r?\n/);
+  lines.forEach((raw,idx)=>{
+    const lineNo=idx+1;
+    let text=raw.split(";")[0].trim();
+    if(!text)return;
+    let m;
+    while((m=/^([A-Za-z_][A-Za-z0-9_]*)\s*:\s*/.exec(text))){
+      const name=m[1];
+      if(labels[name]!==undefined)errors.push({line:lineNo,msg:"標籤重複定義："+name});
+      else labels[name]=addr;
+      text=text.slice(m[0].length).trim();
+      if(!text)return;
+    }
+    const sp=text.search(/\s/);
+    const mnem=(sp<0?text:text.slice(0,sp)).toUpperCase();
+    const operand=sp<0?"":text.slice(sp+1).trim();
+    if(mnem==="ORG"){
+      const v=parseNumber(operand);
+      if(v===null||v<0||v>255)errors.push({line:lineNo,msg:"ORG 位址不合法："+operand});
+      else addr=v;
+      return;
+    }
+    if(mnem==="DB"){
+      if(!operand){errors.push({line:lineNo,msg:"DB 需要一個數值或字串"});return;}
+      const parts=operand.match(/"[^"]*"|[^,]+/g)||[];
+      parts.forEach(part=>{
+        part=part.trim();
+        const str=/^"([^"]*)"$/.exec(part);
+        if(str){for(const ch of str[1])items.push({addr:addr++,line:lineNo,db:ch.charCodeAt(0)&255});return;}
+        const v=parseNumber(part);
+        if(v===null)items.push({addr:addr++,line:lineNo,dbLabel:part.trim()});
+        else items.push({addr:addr++,line:lineNo,db:v&255});
+      });
+      return;
+    }
+    /* 決定組譯鍵 */
+    let key=null,operandVal=null,operandLabel=null;
+    const isImm=operand.startsWith("#");
+    const isInd=/^\[\s*X\s*\]$/i.test(operand);
+    if(mnem==="ADD"&&/^B$/i.test(operand))key="ADDB";
+    else if(mnem==="SUB"&&/^B$/i.test(operand))key="SUBB";
+    else if(isInd&&(mnem==="LDA"||mnem==="STA"))key=mnem+"[X]";
+    else if(isImm)key=mnem+"#";
+    else if(!operand)key=mnem;
+    else key=mnem;
+    if(!(key in OPCODES)){
+      errors.push({line:lineNo,msg:"未知指令："+text});
+      addr+=2;return;
+    }
+    if(NO_OPERAND.has(key)&&operand&&!isInd&&key!=="ADDB"&&key!=="SUBB")
+      errors.push({line:lineNo,msg:mnem+" 不需要運算元"});
+    if(!NO_OPERAND.has(key)&&!operand)
+      errors.push({line:lineNo,msg:mnem+" 缺少運算元"});
+    if(IMM_ONLY.has(key)&&!isImm)
+      errors.push({line:lineNo,msg:mnem+" 需要立即值（例如 "+mnem+" #42）"});
+    if(operand&&!isInd&&key!=="ADDB"&&key!=="SUBB"){
+      const body=isImm?operand.slice(1).trim():operand;
+      const v=parseNumber(body);
+      if(v!==null)operandVal=v;
+      else if(/^[A-Za-z_][A-Za-z0-9_]*$/.test(body))operandLabel=body;
+      else errors.push({line:lineNo,msg:"運算元不合法："+operand});
+      if(operandVal!==null&&(operandVal<-128||operandVal>255))
+        errors.push({line:lineNo,msg:"數值超出 8 位元範圍："+operandVal});
+    }
+    if(addr>254)errors.push({line:lineNo,msg:"程式超出 256 bytes 記憶體"});
+    items.push({addr,line:lineNo,key,operandVal,operandLabel,text});
+    addr+=2;
+  });
+  const bytes=new Array(256).fill(0),listing=[];
+  items.forEach(it=>{
+    if(it.db!==undefined){bytes[it.addr&255]=it.db;listing.push({addr:it.addr,bytes:[it.db],line:it.line,text:"DB "+it.db});return;}
+    if(it.dbLabel!==undefined){
+      if(labels[it.dbLabel]===undefined)errors.push({line:it.line,msg:"未定義的標籤："+it.dbLabel});
+      else bytes[it.addr&255]=labels[it.dbLabel];
+      return;
+    }
+    let op=0;
+    if(it.operandLabel!==null&&it.operandLabel!==undefined){
+      if(labels[it.operandLabel]===undefined)errors.push({line:it.line,msg:"未定義的標籤："+it.operandLabel});
+      else op=labels[it.operandLabel];
+    }else if(it.operandVal!==null&&it.operandVal!==undefined)op=it.operandVal&255;
+    bytes[it.addr&255]=OPCODES[it.key];
+    bytes[(it.addr+1)&255]=op;
+    listing.push({addr:it.addr,bytes:[OPCODES[it.key],op],line:it.line,text:it.text});
+  });
+  return {ok:errors.length===0,errors,labels,bytes,listing};
+}
+
+/* ===== CPU 核心 ===== */
+function createCPU(){
+  const cpu={A:0,B:0,X:0,PC:0,SP:255,Z:0,N:0,C:0,halted:false,error:null,steps:0,
+    mem:new Array(256).fill(0),output:[]};
+  function setZN(v){cpu.Z=(v&255)===0?1:0;cpu.N=(v&128)?1:0;}
+  function push(v){cpu.mem[cpu.SP]=v&255;cpu.SP=(cpu.SP-1)&255;}
+  function pop(){cpu.SP=(cpu.SP+1)&255;return cpu.mem[cpu.SP];}
+  cpu.load=function(bytes){cpu.mem=bytes.slice(0,256);while(cpu.mem.length<256)cpu.mem.push(0);cpu.reset();};
+  cpu.reset=function(){cpu.A=cpu.B=cpu.X=cpu.PC=0;cpu.SP=255;cpu.Z=cpu.N=cpu.C=0;cpu.halted=false;cpu.error=null;cpu.steps=0;cpu.output=[];};
+  cpu.step=function(){
+    if(cpu.halted)return cpu;
+    const op=cpu.mem[cpu.PC],operand=cpu.mem[(cpu.PC+1)&255],name=OPNAME[op];
+    let next=(cpu.PC+2)&255;
+    const add=(a,b)=>{const r=a+b;cpu.C=r>255?1:0;const v=r&255;setZN(v);return v;};
+    const sub=(a,b)=>{const r=a-b;cpu.C=r>=0?1:0;const v=r&255;setZN(v);return v;};
+    switch(name){
+      case "NOP":break;
+      case "LDA#":cpu.A=operand;setZN(cpu.A);break;
+      case "LDA":cpu.A=cpu.mem[operand];setZN(cpu.A);break;
+      case "LDA[X]":cpu.A=cpu.mem[cpu.X];setZN(cpu.A);break;
+      case "STA":cpu.mem[operand]=cpu.A;break;
+      case "STA[X]":cpu.mem[cpu.X]=cpu.A;break;
+      case "LDB#":cpu.B=operand;setZN(cpu.B);break;
+      case "LDB":cpu.B=cpu.mem[operand];setZN(cpu.B);break;
+      case "STB":cpu.mem[operand]=cpu.B;break;
+      case "LDX#":cpu.X=operand;setZN(cpu.X);break;
+      case "LDX":cpu.X=cpu.mem[operand];setZN(cpu.X);break;
+      case "STX":cpu.mem[operand]=cpu.X;break;
+      case "ADD#":cpu.A=add(cpu.A,operand);break;
+      case "ADD":cpu.A=add(cpu.A,cpu.mem[operand]);break;
+      case "ADDB":cpu.A=add(cpu.A,cpu.B);break;
+      case "SUB#":cpu.A=sub(cpu.A,operand);break;
+      case "SUB":cpu.A=sub(cpu.A,cpu.mem[operand]);break;
+      case "SUBB":cpu.A=sub(cpu.A,cpu.B);break;
+      case "CMP#":sub(cpu.A,operand);break;
+      case "CMPB#":sub(cpu.B,operand);break;
+      case "CMPX#":sub(cpu.X,operand);break;
+      case "AND#":cpu.A&=operand;cpu.C=0;setZN(cpu.A);break;
+      case "OR#":cpu.A|=operand;cpu.C=0;setZN(cpu.A);break;
+      case "XOR#":cpu.A^=operand;cpu.C=0;setZN(cpu.A);break;
+      case "SHL":cpu.C=(cpu.A>>7)&1;cpu.A=(cpu.A<<1)&255;setZN(cpu.A);break;
+      case "SHR":cpu.C=cpu.A&1;cpu.A=(cpu.A>>1)&255;setZN(cpu.A);break;
+      case "INCA":cpu.A=(cpu.A+1)&255;setZN(cpu.A);break;
+      case "INCB":cpu.B=(cpu.B+1)&255;setZN(cpu.B);break;
+      case "INCX":cpu.X=(cpu.X+1)&255;setZN(cpu.X);break;
+      case "DECA":cpu.A=(cpu.A-1)&255;setZN(cpu.A);break;
+      case "DECB":cpu.B=(cpu.B-1)&255;setZN(cpu.B);break;
+      case "DECX":cpu.X=(cpu.X-1)&255;setZN(cpu.X);break;
+      case "TAB":cpu.B=cpu.A;setZN(cpu.B);break;
+      case "TBA":cpu.A=cpu.B;setZN(cpu.A);break;
+      case "TAX":cpu.X=cpu.A;setZN(cpu.X);break;
+      case "TXA":cpu.A=cpu.X;setZN(cpu.A);break;
+      case "JMP":next=operand;break;
+      case "JZ":if(cpu.Z)next=operand;break;
+      case "JNZ":if(!cpu.Z)next=operand;break;
+      case "JC":if(cpu.C)next=operand;break;
+      case "JNC":if(!cpu.C)next=operand;break;
+      case "JN":if(cpu.N)next=operand;break;
+      case "CALL":push(next);next=operand;break;
+      case "RET":next=pop();break;
+      case "PUSHA":push(cpu.A);break;
+      case "PUSHB":push(cpu.B);break;
+      case "PUSHX":push(cpu.X);break;
+      case "POPA":cpu.A=pop();setZN(cpu.A);break;
+      case "POPB":cpu.B=pop();setZN(cpu.B);break;
+      case "POPX":cpu.X=pop();setZN(cpu.X);break;
+      case "OUT":cpu.output.push(String(cpu.A));break;
+      case "OUTC":cpu.output.push(String.fromCharCode(cpu.A));break;
+      case "HLT":cpu.halted=true;break;
+      default:cpu.halted=true;cpu.error="未知 opcode 0x"+op.toString(16).toUpperCase()+" 於位址 "+cpu.PC;
+    }
+    cpu.PC=next;cpu.steps++;
+    return cpu;
+  };
+  cpu.run=function(maxSteps){
+    const limit=maxSteps||100000;
+    while(!cpu.halted&&cpu.steps<limit)cpu.step();
+    if(!cpu.halted)cpu.error="超過步數上限（"+limit+"），可能為無窮迴圈";
+    return cpu;
+  };
+  return cpu;
+}
+function runProgram(source,maxSteps){
+  const asm=assemble(source);
+  if(!asm.ok)return {ok:false,errors:asm.errors,output:[],labels:asm.labels};
+  const cpu=createCPU();cpu.load(asm.bytes);cpu.run(maxSteps);
+  return {ok:!cpu.error,errors:cpu.error?[{line:0,msg:cpu.error}]:[],output:cpu.output.slice(),
+    labels:asm.labels,steps:cpu.steps,halted:cpu.halted,
+    A:cpu.A,B:cpu.B,X:cpu.X,PC:cpu.PC,SP:cpu.SP,Z:cpu.Z,N:cpu.N,C:cpu.C,mem:cpu.mem.slice()};
+}
+
+const EXAMPLES=[
+{name:"兩數相加",desc:"25 + 17 = 42",src:"; 兩數相加\n  LDA #25\n  ADD #17\n  OUT\n  HLT\n"},
+{name:"迴圈求和 1..10",desc:"輸出 55",src:"; 1+2+...+10\n  LDA #0      ; A = 總和\n  LDB #1      ; B = 計數器\nloop:\n  ADD B\n  INCB\n  CMPB #11\n  JNZ loop\n  OUT\n  HLT\n"},
+{name:"費氏數列",desc:"輸出前 10 項",src:"; 費氏數列前 10 項\n  LDB #10     ; 剩餘項數\nloop:\n  LDA cur\n  OUT\n  ADD nxt     ; A = cur + nxt\n  STA tmp\n  LDA nxt\n  STA cur\n  LDA tmp\n  STA nxt\n  DECB\n  JNZ loop\n  HLT\ncur: DB 0\nnxt: DB 1\ntmp: DB 0\n"},
+{name:"乘法（迴圈）",desc:"7 × 6 = 42",src:"; 用重複相加做乘法\n  LDA #0\n  LDB #6      ; 加 6 次\nloop:\n  ADD #7\n  DECB\n  JNZ loop\n  OUT\n  HLT\n"},
+{name:"字串輸出",desc:"印出 Hello, Kava-8!",src:"; 用 [X] 間接定址逐字輸出\n  LDX #msg\nloop:\n  LDA [X]\n  CMP #0\n  JZ done\n  OUTC\n  INCX\n  JMP loop\ndone:\n  HLT\nmsg: DB \"Hello, Kava-8!\"\n  DB 0\n"},
+{name:"副程式 CALL/RET",desc:"平方副程式：9²=81",src:"; CALL/RET 與堆疊\n  LDA #9\n  CALL square\n  OUT\n  HLT\nsquare:       ; A ← A × A（B 計數、n 存原值）\n  STA n\n  TAB\n  LDA #0\nsloop:\n  ADD n\n  DECB\n  JNZ sloop\n  RET\nn: DB 0\n"}
+];
+</script>
+<script>
+"use strict";
+/* ===== UI ===== */
+const $=id=>document.getElementById(id);
+const hex=v=>v.toString(16).toUpperCase().padStart(2,"0");
+let cpu=createCPU(),timer=null,assembled=false;
+$("isa").innerHTML=ISA_DEF.map(d=>`<tr><td><code>${d[1]}</code></td><td>0x${hex(OPCODES[d[0]])}</td><td>${d[2]}</td></tr>`).join("");
+$("examples").innerHTML=EXAMPLES.map((e,i)=>`<button data-ex="${i}" title="${e.desc}">${e.name}</button>`).join("");
+$("src").value=EXAMPLES[1].src;
+function render(){
+  const regs=[["A",cpu.A],["B",cpu.B],["X",cpu.X],["PC",cpu.PC],["SP",cpu.SP]];
+  $("regs").innerHTML=regs.map(r=>`<div class="reg"><span>${r[0]}</span><b>${r[1]}</b><span>0x${hex(r[1])}</span></div>`).join("")+
+    [["Z 零",cpu.Z],["N 負",cpu.N],["C 進位",cpu.C]].map(f=>`<div class="reg flag${f[1]?" on":""}"><span>${f[0]}</span><b>${f[1]}</b><span>旗標</span></div>`).join("")+
+    `<div class="reg"><span>步數</span><b>${cpu.steps}</b><span>${cpu.halted?"已停止":"執行中"}</span></div>`;
+  $("mem").innerHTML=cpu.mem.map((v,i)=>`<div class="${i===cpu.PC?"pc":""}${i===cpu.SP?" sp":""}${v?" nz":""}" title="0x${hex(i)}">${hex(v)}</div>`).join("");
+  $("output").textContent=cpu.output.length?cpu.output.join(cpu.output.every(s=>s.length===1&&isNaN(s))?"":" "):"(尚無輸出)";
+  $("btnStep").disabled=!assembled||cpu.halted;
+  $("btnRun").textContent=timer?"⏸️ 暫停":"▶️ 執行";
+  $("btnRun").disabled=!assembled||(cpu.halted&&!timer);
+}
+function setStatus(html,cls){$("status").innerHTML=html?`<p class="${cls||""}">${html}</p>`:"";}
+function stopTimer(){if(timer){clearInterval(timer);timer=null;}}
+function doAssemble(){
+  stopTimer();
+  const asm=assemble($("src").value);
+  if(!asm.ok){
+    assembled=false;
+    setStatus("❌ 組譯失敗：<br>"+asm.errors.map(e=>"第 "+e.line+" 行："+e.msg).join("<br>"),"err");
+    $("listing").textContent="";render();return false;
+  }
+  cpu=createCPU();cpu.load(asm.bytes);assembled=true;
+  setStatus("✅ 組譯成功，程式已載入記憶體。可以單步或執行。","okmsg");
+  $("listing").textContent=asm.listing.map(l=>"0x"+hex(l.addr)+"  "+l.bytes.map(hex).join(" ")+"   "+l.text).join("\n")+
+    (Object.keys(asm.labels).length?"\n標籤："+Object.entries(asm.labels).map(([k,v])=>k+"=0x"+hex(v)).join("，"):"");
+  render();return true;
+}
+$("btnAsm").onclick=doAssemble;
+$("btnStep").onclick=()=>{stopTimer();cpu.step();if(cpu.error)setStatus("❌ "+cpu.error,"err");else if(cpu.halted)setStatus("🏁 程式已停止（HLT），共 "+cpu.steps+" 步。","okmsg");render();};
+$("btnReset").onclick=()=>{stopTimer();if(assembled){const mem=cpu.mem.slice();cpu=createCPU();cpu.load(mem);}setStatus("↺ CPU 已重置（記憶體內容保留）。");render();};
+$("btnRun").onclick=()=>{
+  if(timer){stopTimer();render();return;}
+  if(!assembled&&!doAssemble())return;
+  const tick=()=>{cpu.step();if(cpu.halted){stopTimer();setStatus(cpu.error?"❌ "+cpu.error:"🏁 程式已停止（HLT），共 "+cpu.steps+" 步。",cpu.error?"err":"okmsg");}render();};
+  timer=setInterval(tick,Math.max(16,1000/Number($("speed").value)));
+  render();
+};
+$("speed").oninput=e=>{$("speedVal").textContent=e.target.value;if(timer){$("btnRun").onclick();$("btnRun").onclick();}};
+$("examples").addEventListener("click",e=>{
+  const b=e.target.closest("[data-ex]");if(!b)return;
+  $("src").value=EXAMPLES[Number(b.dataset.ex)].src;doAssemble();
+});
+doAssemble();
+window.__app={assemble,createCPU,runProgram,EXAMPLES,ISA_DEF,OPCODES,parseNumber,
+  getCPU:()=>cpu,doAssemble};
+</script>
+</body>
+</html>
